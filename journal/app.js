@@ -8,13 +8,28 @@ import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from "../config.js";
 const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
 
 // 화면 오른쪽 아래에 표시된다. 이 숫자가 안 바뀌면 브라우저가 옛 파일을 쓰고 있는 것.
-const APP_VERSION = "2026.09.30a";
+const APP_VERSION = "2026.12.02a";
 
 const TAGS = ["계획대로", "추세추종", "돌파", "역추세", "분할매수",
-              "손절지연", "FOMO", "뇌동매매", "익절조급", "레버리지과다"];
+              "손절지연", "FOMO", "뇌동매매", "익절조급", "레버리지과다",
+              "물타기", "추격진입", "시간손절 무시", "복수매매"];
+
+/* 규칙을 어긴 매매로 보는 태그 — 통계에서 '규칙 위반 있음 vs 깨끗한 매매'로 나눈다 */
+const RULE_BREAK_TAGS = ["손절지연", "FOMO", "뇌동매매", "익절조급", "레버리지과다",
+                         "물타기", "추격진입", "시간손절 무시", "복수매매"];
+
+/* ── 단타 체크 ──────────────────────────────
+   불단왕 강의 전략 지표와 같은 근거 6개. 겹친 개수가 곧 '근거 점수'다. */
+const TIMEFRAMES = ["1분", "5분", "15분", "1시간", "4시간"];
+const EVIDENCE = ["기준선 터치", "매물대(POC)", "RSI", "다이버전스·트랩", "거래량·꼬리", "수렴"];
+const EMOTIONS = ["차분함", "조급함", "FOMO", "복구심리", "자만", "지루함", "집중방해"];
+const EXIT_TYPES = ["1차 익절", "2차 익절", "3차 익절", "본절", "손절", "시간 손절", "수동 청산"];
+/* 시간봉별 '이 정도 안에 결과가 나와야 한다'는 기준 (분). 넘기면 시간 손절 감 */
+const TF_HOLD_GUIDE = { "1분": 15, "5분": 60, "15분": 180, "1시간": 720, "4시간": 2880 };
 
 /* 전략 — 한 매매에 여러 개 붙일 수 있다 (예: FVG + 유동성) */
-const STRATEGIES = ["FVG", "오더블럭", "추세", "채널", "유동성",
+const STRATEGIES = ["기준선 반등", "돌파 되밟기", "박스", "다이버전스",
+                    "FVG", "오더블럭", "추세", "채널", "유동성",
                     "컵앤핸들", "다이아몬드헤드", "아담앤이브", "기타"];
 
 const state = {
@@ -27,6 +42,11 @@ const state = {
   tags: [],
   legs: [{ price: "", weight: "" }],   // 진입 구간. FVG처럼 나눠 들어가면 여러 개가 된다.
   strategies: [],
+  timeframe: null,        // 단타 체크
+  evidence: [],
+  emotion: null,
+  dailyLimit: localStorage.getItem("mj.dailyLimit") || "3",     // 하루 손실 한도 (계좌 %)
+  monthlyLimit: localStorage.getItem("mj.monthlyLimit") || "10", // 월 손실 한도 (계좌 %)
   notes: [],
   notesShown: true,
   currency: localStorage.getItem("mj.currency") || "USDT",
@@ -185,6 +205,35 @@ function planOf(t) {
 const RESULT_KO = { win: "승", draw: "무", lose: "패" };
 const deriveResult = (pnl) => (pnl > 0 ? "win" : pnl < 0 ? "lose" : "draw");
 
+/* ── 단타 지표 ─────────────────────────────── */
+/* 보유 시간(분). 청산이 자정을 넘기면 다음 날로 본다. */
+function holdOf(entryTime, exitTime) {
+  if (!entryTime || !exitTime) return null;
+  const [h1, m1] = String(entryTime).split(":").map(Number);
+  const [h2, m2] = String(exitTime).split(":").map(Number);
+  if (![h1, m1, h2, m2].every(Number.isFinite)) return null;
+  let d = (h2 * 60 + m2) - (h1 * 60 + m1);
+  if (d < 0) d += 1440;
+  return d;
+}
+const holdMinutes = (t) => holdOf(t.entry_time, t.exit_time);
+function fmtHold(m) {
+  if (m === null || m === undefined) return "—";
+  if (m < 60) return `${m}분`;
+  return `${Math.floor(m / 60)}시간${m % 60 ? ` ${m % 60}분` : ""}`;
+}
+/* 실현 R = 실현 손익 ÷ 이 매매에서 각오한 손실(계좌 × 최대 손실률).
+   −1R이면 계획대로 손절, −2R이면 손절을 미뤄 두 배를 잃은 것. */
+function realR(t) {
+  const r = Number(t.risk_amount);
+  return r > 0 ? Number(t.pnl) / r : null;
+}
+const fmtR = (r) => (r > 0 ? "+" : r < 0 ? "−" : "") + Math.abs(r).toFixed(2) + "R";
+const evCount = (t) => (Array.isArray(t.evidence) ? t.evidence.length : null);
+const evTone = (n) => (n >= 4 ? "is-good" : n >= 3 ? "" : "is-thin");
+const SCALP_COLUMNS = ["timeframe", "evidence", "emotion", "entry_time", "exit_time", "exit_type", "risk_amount"];
+const hasRuleBreak = (t) => (t.tags || []).some((g) => RULE_BREAK_TAGS.includes(g));
+
 function cssVar(name) {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
@@ -334,6 +383,62 @@ $("#tagPicks").addEventListener("click", (e) => {
   state.tags = state.tags.includes(tag) ? state.tags.filter((t) => t !== tag) : [...state.tags, tag];
   renderTagPicks();
 });
+
+/* ── 단타 체크 입력 ───────────────────────── */
+function chipRow(list, isOn, attr) {
+  return list.map((t) =>
+    `<button type="button" class="chip${isOn(t) ? " is-on" : ""}" data-${attr}="${esc(t)}">${esc(t)}</button>`
+  ).join("");
+}
+
+function renderScalpPicks() {
+  $("#tfPicks").innerHTML = chipRow(TIMEFRAMES, (t) => state.timeframe === t, "tf");
+  $("#evPicks").innerHTML = chipRow(EVIDENCE, (t) => state.evidence.includes(t), "ev");
+  $("#emoPicks").innerHTML = chipRow(EMOTIONS, (t) => state.emotion === t, "emo");
+  const n = state.evidence.length;
+  const el = $("#evScore");
+  el.className = "ev-score " + evTone(n);
+  el.innerHTML = `<b>근거 ${n}/6</b> ${
+    n === 0 ? "겹친 근거를 눌러 체크하세요"
+    : n < 3 ? "근거가 부족해요 — 관망을 권해요"
+    : n === 3 ? "최소 기준은 넘었어요"
+    : "근거가 많이 겹친 좋은 자리예요"}`;
+  renderHold();
+}
+
+$("#tfPicks").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-tf]");
+  if (!b) return;
+  state.timeframe = state.timeframe === b.dataset.tf ? null : b.dataset.tf;
+  renderScalpPicks();
+});
+$("#evPicks").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-ev]");
+  if (!b) return;
+  const k = b.dataset.ev;
+  state.evidence = state.evidence.includes(k) ? state.evidence.filter((x) => x !== k) : [...state.evidence, k];
+  renderScalpPicks();
+});
+$("#emoPicks").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-emo]");
+  if (!b) return;
+  state.emotion = state.emotion === b.dataset.emo ? null : b.dataset.emo;
+  renderScalpPicks();
+});
+
+/* 보유 시간 — 시간봉 기준보다 오래 들고 있었으면 알려준다 */
+function renderHold() {
+  const el = $("#holdMsg");
+  const m = holdOf($("#fEntryTime").value, $("#fExitTime").value);
+  if (m === null) { el.textContent = "진입·청산 시각을 넣으면 보유 시간이 계산됩니다"; el.className = "plan-memo"; return; }
+  const guide = state.timeframe ? TF_HOLD_GUIDE[state.timeframe] : null;
+  const over = guide && m > guide;
+  el.className = "plan-memo" + (over ? " is-warn" : "");
+  el.textContent = `보유 ${fmtHold(m)}` + (over
+    ? ` — ${state.timeframe}봉 기준(약 ${fmtHold(guide)})보다 오래 들고 있었어요. 단타가 스윙이 된 건 아닌지 보세요`
+    : "");
+}
+["fEntryTime", "fExitTime"].forEach((id) => $("#" + id).addEventListener("input", renderHold));
 
 const MAX_LEGS = 5;
 const DEFAULT_LEGS = 3;
@@ -488,6 +593,8 @@ const PLAN_INPUTS = ["fTp", "fSl", "fAccount", "fMaxLoss", "fLeverage", "fSymbol
 
 /* 계좌·최대 손실률은 이 브라우저에 기억해둔다 (다음 매매에 자동으로 채워짐) */
 function rememberSizing() {
+  clearTimeout(rememberSizing._t);
+  rememberSizing._t = setTimeout(renderGate, 300);
   state.account = $("#fAccount").value;
   state.maxLossPct = $("#fMaxLoss").value;
   state.leverage = $("#fLeverage").value;
@@ -576,8 +683,12 @@ function resetForm() {
   });
   state.legs = [{ price: "", weight: "" }];
   state.strategies = [];
+  state.timeframe = null;
+  state.evidence = [];
+  state.emotion = null;
   renderStratPicks();
   renderLegs();
+  renderScalpPicks();
   $("#fAccount").value = state.account;   // form.reset()이 비우므로 기억한 값을 되살린다
   $("#fMaxLoss").value = state.maxLossPct;
   $("#fLeverage").value = state.leverage;
@@ -593,6 +704,8 @@ function fillPlanFields(t) {
   state.side = t.position;
   state.legs = legsOf(t);
   state.strategies = strategiesOf(t);
+  state.timeframe = t.timeframe || null;
+  state.evidence = Array.isArray(t.evidence) ? [...t.evidence] : [];
   $("#fSymbol").value = t.symbol;
   renderStratPicks();
   $("#fTp").value = t.tp_price ?? "";
@@ -615,6 +728,11 @@ function startEdit(id) {
   $("#fPnl").value = t.pnl;
   $("#fMemo").value = t.memo || "";
   $("#fResult").value = t.result === deriveResult(Number(t.pnl)) ? "auto" : t.result;
+  state.emotion = t.emotion || null;
+  $("#fEntryTime").value = t.entry_time ? String(t.entry_time).slice(0, 5) : "";
+  $("#fExitTime").value = t.exit_time ? String(t.exit_time).slice(0, 5) : "";
+  $("#fExitType").value = t.exit_type || "";
+  renderScalpPicks();
 
   form.hidden = false;
   $("#entryTitle").textContent = "✏️ 기록 수정";
@@ -637,6 +755,11 @@ function startCopy(id) {
   $("#fPnl").value = "";
   $("#fMemo").value = "";
   $("#fResult").value = "auto";
+  state.emotion = null;
+  $("#fEntryTime").value = "";
+  $("#fExitTime").value = "";
+  $("#fExitType").value = "";
+  renderScalpPicks();
 
   form.hidden = false;
   $("#entryTitle").textContent = "📋 이전 기록 복사";
@@ -686,6 +809,18 @@ form.addEventListener("submit", async (e) => {
     })),
     memo: $("#fMemo").value.trim() || null,
     tags: state.tags,
+    // 단타 체크
+    timeframe: state.timeframe,
+    evidence: state.evidence,
+    emotion: state.emotion,
+    entry_time: $("#fEntryTime").value || null,
+    exit_time: $("#fExitTime").value || null,
+    exit_type: $("#fExitType").value || null,
+    // 이 매매에서 각오한 손실 = 계좌 × 최대 손실률. 실현 R의 분모가 된다.
+    risk_amount: (() => {
+      const a = numOf($("#fAccount").value), m = numOf($("#fMaxLoss").value);
+      return a > 0 && m > 0 ? Math.round(a * m) / 100 : null;
+    })(),
   };
 
   const btn = $("#saveBtn");
@@ -693,17 +828,31 @@ form.addEventListener("submit", async (e) => {
   const label = btn.textContent;
   btn.textContent = "저장 중...";
 
-  const { error } = await saveTrade(payload);
+  let { error } = await saveTrade(payload);
+
+  // 단타 체크 칸이 아직 DB에 없으면(마이그레이션 전) 그 칸만 빼고 다시 저장한다.
+  // 기록 자체가 날아가면 안 되기 때문.
+  let scalpSkipped = false;
+  if (error && /schema cache|column/i.test(error.message)) {
+    for (const k of SCALP_COLUMNS) delete payload[k];
+    ({ error } = await saveTrade(payload));
+    scalpSkipped = !error;
+  }
 
   btn.disabled = false;
   btn.textContent = label;
 
   if (error) {
     $("#formMsg").className = "msg err";
-    $("#formMsg").textContent = "저장 실패: " + error.message;
+    $("#formMsg").textContent = /schema cache|column/i.test(error.message)
+      ? "저장 실패: 단타 체크 칸이 아직 없습니다. Supabase SQL Editor에서 journal/migrations/2026-12-02-scalping.sql 을 실행하세요. (" + error.message + ")"
+      : "저장 실패: " + error.message;
     return;
   }
-  $("#formMsg").textContent = "";
+  $("#formMsg").className = scalpSkipped ? "msg err" : "msg";
+  $("#formMsg").textContent = scalpSkipped
+    ? "기록은 저장했지만 단타 체크(시간봉·근거·감정·시각)는 빠졌습니다. Supabase SQL Editor에서 journal/migrations/2026-12-02-scalping.sql 을 한 번 실행하세요."
+    : "";
   toast(state.editingId ? "수정했습니다" : "기록했습니다");
   resetForm();
   await loadTrades();
@@ -1016,7 +1165,19 @@ function tradeRows(trades, emptyText) {
               ? (t.legs || []).map((l, i) => `${i + 1}구간 ${fmtPrice(l.price)}`).join(" · ") + ` (평균 ${fmtPrice(t.entry_price)})`
               : `진입 ${fmtPrice(t.entry_price)}`} · TP ${fmtPrice(t.tp_price)} · SL ${fmtPrice(t.sl_price)}">계획 ${plan.r.toFixed(1)}R${
               (t.legs || []).length > 1 ? ` <em>${t.legs.length}구간</em>` : ""}</span>` : ""}
+          ${t.timeframe ? `<span class="row-strat">${esc(t.timeframe)}봉</span>` : ""}
+          ${evCount(t) ? `<span class="row-ev ${evTone(evCount(t))}" title="${esc(t.evidence.join(" · "))}">근거 ${evCount(t)}/6</span>` : ""}
+          ${realR(t) !== null ? `<span class="row-rr" title="실현 손익 ÷ 각오한 손실">실현 ${fmtR(realR(t))}</span>` : ""}
         </div>
+        ${(() => {
+          const m = holdMinutes(t);
+          const bits = [
+            m !== null ? `⏱ ${fmtHold(m)}` : "",
+            t.exit_type ? esc(t.exit_type) : "",
+            t.emotion ? `감정 ${esc(t.emotion)}` : "",
+          ].filter(Boolean);
+          return bits.length ? `<div class="row-meta">${bits.join(" · ")}</div>` : "";
+        })()}
         ${t.memo ? `<div class="row-memo">${esc(t.memo)}</div>` : ""}
         ${(t.tags || []).length ? `<div class="row-tags">${t.tags.map((g) => `<span class="row-tag">${esc(g)}</span>`).join("")}</div>` : ""}
       </div>
@@ -1284,6 +1445,159 @@ window.addEventListener("resize", () => {
   }, 150);
 });
 
+/* ── 손실 한도 (매매 가능 여부) ───────────────
+   강의 규칙: 1회·하루·월 손실 한도를 정해두고 닿으면 그날(그달) 매매를 멈춘다.
+   같은 날 3연속 손절도 멈춤 신호로 본다. */
+function gateStatus() {
+  const acct = numOf(state.account);
+  const today = localDate();
+  const mk = monthKey(today);
+  const dayList = state.trades.filter((t) => t.traded_at === today);
+  const monthList = state.trades.filter((t) => monthKey(t.traded_at) === mk);
+  const dayPnl = dayList.reduce((a, t) => a + Number(t.pnl), 0);
+  const monthPnl = monthList.reduce((a, t) => a + Number(t.pnl), 0);
+
+  let streak = 0;
+  [...dayList]
+    .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)))
+    .forEach((t) => { streak = t.result === "lose" ? streak + 1 : 0; });
+
+  const dayCap = acct > 0 && numOf(state.dailyLimit) > 0 ? acct * numOf(state.dailyLimit) / 100 : null;
+  const monthCap = acct > 0 && numOf(state.monthlyLimit) > 0 ? acct * numOf(state.monthlyLimit) / 100 : null;
+  const dayUsed = dayCap ? Math.max(0, -dayPnl) / dayCap : 0;
+  const monthUsed = monthCap ? Math.max(0, -monthPnl) / monthCap : 0;
+
+  let level = "go", reason = "규칙 안에 있어요. 근거 3개 이상인 자리만 기다리세요.";
+  if (monthUsed >= 1) { level = "stop"; reason = "이번 달 손실 한도에 닿았어요. 이달은 매매를 멈추고 복기만 하세요."; }
+  else if (dayUsed >= 1) { level = "stop"; reason = "오늘 손실 한도에 닿았어요. 오늘은 여기까지 — 내일 다시 보세요."; }
+  else if (streak >= 3) { level = "stop"; reason = `오늘 ${streak}연속 손절이에요. 키보드에서 손 떼고 쉬는 시간을 가지세요.`; }
+  else if (streak === 2 || dayUsed >= 0.7) { level = "warn"; reason = streak === 2 ? "2연속 손절이에요. 다음 매매는 비중을 줄이고 복구 심리가 없는지 확인하세요." : "오늘 한도의 70% 이상을 썼어요. 다음 한 번이 마지막이라고 생각하세요."; }
+
+  return { acct, dayPnl, monthPnl, dayCap, monthCap, dayUsed, monthUsed, streak, level, reason,
+           dayCount: dayList.length };
+}
+
+function renderGate() {
+  const box = $("#riskGate");
+  if (!box) return;
+  const g = gateStatus();
+  const label = { go: "매매 가능", warn: "주의", stop: "매매 중단" }[g.level];
+  const bar = (used, cap, pnl) => cap === null
+    ? `<span class="gate-na">계좌 금액을 넣으면 계산돼요</span>`
+    : `<div class="gate-track"><div class="gate-fill" style="width:${Math.min(100, used * 100)}%"></div></div>
+       <span class="gate-num">${money(Math.max(0, -pnl))} / ${money(cap)}</span>`;
+
+  box.className = "card gate is-" + g.level;
+  box.innerHTML = `
+    <div class="gate-head">
+      <span class="gate-pill">${label}</span>
+      <p class="gate-reason">${esc(g.reason)}</p>
+    </div>
+    <div class="gate-rows">
+      <div class="gate-row"><span class="gate-key">오늘 손실</span>${bar(g.dayUsed, g.dayCap, g.dayPnl)}</div>
+      <div class="gate-row"><span class="gate-key">이번 달 손실</span>${bar(g.monthUsed, g.monthCap, g.monthPnl)}</div>
+      <div class="gate-row"><span class="gate-key">오늘</span>
+        <span class="gate-num gate-wide">${g.dayCount}건 · 연속 손절 ${g.streak}회</span></div>
+    </div>
+    <div class="gate-set">
+      <label>하루 한도 <input id="gDay" type="number" step="any" min="0" inputmode="decimal" value="${esc(state.dailyLimit)}" />%</label>
+      <label>월 한도 <input id="gMonth" type="number" step="any" min="0" inputmode="decimal" value="${esc(state.monthlyLimit)}" />%</label>
+      <span class="gate-hint">계좌 대비 · 계좌는 아래 매매 계획의 계좌 금액을 씁니다</span>
+    </div>`;
+
+  $("#gDay").addEventListener("change", (e) => {
+    state.dailyLimit = e.target.value;
+    try { localStorage.setItem("mj.dailyLimit", state.dailyLimit); } catch {}
+    renderGate();
+  });
+  $("#gMonth").addEventListener("change", (e) => {
+    state.monthlyLimit = e.target.value;
+    try { localStorage.setItem("mj.monthlyLimit", state.monthlyLimit); } catch {}
+    renderGate();
+  });
+}
+
+/* ── 단타 분석 표 ─────────────────────────── */
+/* keyFn이 돌려준 칸별로 묶어 건수·승률·평균 실현 R·누적 손익을 낸다.
+   단타 체크를 적지 않은 예전 기록은 keyFn이 null을 돌려 빠진다. */
+function bucketCard(title, note, keyFn, order) {
+  const map = new Map();
+  for (const t of state.trades) {
+    const k = keyFn(t);
+    if (k === null || k === undefined) continue;
+    const v = map.get(k) || { n: 0, w: 0, l: 0, pnl: 0, rSum: 0, rN: 0 };
+    v.n++;
+    v.pnl += Number(t.pnl);
+    if (t.result === "win") v.w++;
+    if (t.result === "lose") v.l++;
+    const r = realR(t);
+    if (r !== null) { v.rSum += r; v.rN++; }
+    map.set(k, v);
+  }
+  const keys = order ? order.filter((k) => map.has(k)) : [...map.keys()].sort((a, b) => map.get(b).pnl - map.get(a).pnl);
+  const rows = keys.map((k) => {
+    const v = map.get(k);
+    return `<tr>
+      <td><strong>${esc(k)}</strong></td>
+      <td>${v.n}</td>
+      <td>${v.w + v.l ? ((v.w / (v.w + v.l)) * 100).toFixed(0) + "%" : "—"}</td>
+      <td>${v.rN ? fmtR(v.rSum / v.rN) : "—"}</td>
+      <td class="${toneOf(v.pnl)}">${money(v.pnl, { sign: true })}</td>
+    </tr>`;
+  }).join("");
+  return `<div class="card">
+    <div class="list-head"><h2 class="list-title">${esc(title)}</h2><span class="list-count">${esc(note)}</span></div>
+    <div class="tbl-wrap"><table class="tbl">
+      <thead><tr><th>구분</th><th>건수</th><th>승률</th><th>평균 실현 R</th><th>누적 손익</th></tr></thead>
+      <tbody>${rows || `<tr><td colspan="5" class="empty">단타 체크를 적은 기록이 쌓이면 보여드려요</td></tr>`}</tbody>
+    </table></div>
+  </div>`;
+}
+
+const HOLD_BUCKETS = ["15분 미만", "15분~1시간", "1~4시간", "4시간 이상"];
+const holdBucket = (t) => {
+  const m = holdMinutes(t);
+  if (m === null) return null;
+  return m < 15 ? HOLD_BUCKETS[0] : m < 60 ? HOLD_BUCKETS[1] : m < 240 ? HOLD_BUCKETS[2] : HOLD_BUCKETS[3];
+};
+const HOUR_BUCKETS = ["00~06시", "06~12시", "12~18시", "18~24시"];
+const hourBucket = (t) => {
+  if (!t.entry_time) return null;
+  const h = Number(String(t.entry_time).slice(0, 2));
+  return Number.isFinite(h) ? HOUR_BUCKETS[Math.min(3, Math.floor(h / 6))] : null;
+};
+const EV_BUCKETS = ["0개", "1개", "2개", "3개", "4개", "5개", "6개"];
+
+function scalpSection() {
+  const withR = state.trades.map(realR).filter((r) => r !== null);
+  const avgR = withR.length ? withR.reduce((a, b) => a + b, 0) / withR.length : null;
+  const lossR = state.trades.filter((t) => t.result === "lose").map(realR).filter((r) => r !== null);
+  const keptStop = lossR.length ? lossR.filter((r) => r >= -1.2).length / lossR.length : null;
+  const worstR = lossR.length ? Math.min(...lossR) : null;
+  const timeStops = state.trades.filter((t) => t.exit_type === "시간 손절").length;
+  const logged = state.trades.filter((t) => evCount(t) !== null && t.evidence.length).length;
+
+  return `<div class="card section-head">
+      <h2 class="list-title">⚡ 단타 분석</h2>
+      <p class="tile-sub">단타 체크(시간봉·근거·감정·시각)를 적은 매매만 집계합니다 · 지금 ${logged}건 · 칸마다 30건 넘어야 믿을 만해요</p>
+    </div>
+    <div class="tiles">
+      ${tile("평균 실현 R", avgR === null ? "—" : `<span class="${toneOf(avgR)}">${fmtR(avgR)}</span>`,
+        withR.length ? `${withR.length}건 · 계좌·손실률 적은 매매` : "계좌·최대 손실률을 적으면 계산")}
+      ${tile("손절 지킴률", keptStop === null ? "—" : `${(keptStop * 100).toFixed(0)}<span style="font-size:.8rem">%</span>`,
+        "손실 매매 중 −1.2R 안에서 끊은 비율")}
+      ${tile("최악 손실", worstR === null ? "—" : `<span class="down">${fmtR(worstR)}</span>`, "−1R보다 크면 손절을 미룬 것")}
+      ${tile("시간 손절", `${timeStops}건`, "반응 없어서 정리한 매매")}
+    </div>` +
+    bucketCard("근거 점수별", "근거가 많이 겹칠수록 성적이 좋아야 정상", (t) => (evCount(t) === null ? null : EV_BUCKETS[t.evidence.length]), EV_BUCKETS) +
+    bucketCard("감정별", "어떤 기분일 때 잃는지", (t) => t.emotion || null, EMOTIONS) +
+    bucketCard("규칙 위반 여부", "태그 기준 (손절지연·FOMO·물타기 등)", (t) => (hasRuleBreak(t) ? "규칙 위반 있음" : "깨끗한 매매"), ["깨끗한 매매", "규칙 위반 있음"]) +
+    bucketCard("시간봉별", "내게 맞는 시간축 찾기", (t) => (t.timeframe ? t.timeframe + "봉" : null), TIMEFRAMES.map((x) => x + "봉")) +
+    bucketCard("청산 방식별", "어떻게 끝났나", (t) => t.exit_type || null, EXIT_TYPES) +
+    bucketCard("보유 시간별", "오래 들수록 나빠지면 손절을 미루는 것", holdBucket, HOLD_BUCKETS) +
+    bucketCard("진입 시간대별", "진입 시각 기준 (한국 시간)", hourBucket, HOUR_BUCKETS);
+}
+
 /* ── 패널: 오늘 ───────────────────────────── */
 function renderToday(panel) {
   const today = localDate();
@@ -1534,6 +1848,7 @@ function renderStats(panel) {
       ${tile("최고 / 최악", s.best === null ? "—" : `<span class="up">${money(s.best, { sign: true })}</span>`,
         s.worst === null ? "손실 거래 없음" : `최악 ${money(s.worst, { sign: true })}`)}
     </div>` +
+    scalpSection() +
     planVsRealCard(s) +
     `<div class="card">
       <div class="list-head">
@@ -1653,6 +1968,7 @@ function wireReviewActions(panel) {
 
 /* ── 렌더 ─────────────────────────────────── */
 function render() {
+  renderGate();
   const panel = $(`.panel[data-panel="${state.tab}"]`);
   if (!panel) return;
   ({ today: renderToday, month: renderMonth, all: renderAll,
@@ -1679,7 +1995,8 @@ $("#panels").addEventListener("click", (e) => {
 $("#csvBtn").addEventListener("click", () => {
   if (!state.trades.length) return toast("내보낼 기록이 없습니다");
   const head = ["날짜", "코인", "전략", "포지션", "결과", "손익",
-                "진입가(평균)", "진입 구간", "TP", "SL", "계획 손익비", "태그", "매매 복기"];
+                "진입가(평균)", "진입 구간", "TP", "SL", "계획 손익비", "태그", "매매 복기",
+                "시간봉", "근거", "근거 점수", "진입 시각", "청산 시각", "보유(분)", "청산 방식", "감정", "실현 R"];
   const cell = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
   const body = [...state.trades]
     .sort((a, b) => a.traded_at.localeCompare(b.traded_at))
@@ -1694,6 +2011,10 @@ $("#csvBtn").addEventListener("click", () => {
         t.entry_price ?? "", legs, t.tp_price ?? "", t.sl_price ?? "",
         plan ? plan.r.toFixed(2) : "",
         (t.tags || []).join(" "), t.memo || "",
+        t.timeframe || "", (t.evidence || []).join(" "), evCount(t) ?? "",
+        t.entry_time ? String(t.entry_time).slice(0, 5) : "", t.exit_time ? String(t.exit_time).slice(0, 5) : "",
+        holdMinutes(t) ?? "", t.exit_type || "", t.emotion || "",
+        realR(t) === null ? "" : realR(t).toFixed(2),
       ].map(cell).join(",");
     });
 

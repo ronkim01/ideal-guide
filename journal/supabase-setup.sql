@@ -35,6 +35,14 @@ alter table public.trades add column if not exists sl_price    numeric(20,8);
 alter table public.trades add column if not exists strategy    text;
 alter table public.trades add column if not exists strategies  text[];
 alter table public.trades add column if not exists legs        jsonb;
+-- 단타 체크 (2026-12)
+alter table public.trades add column if not exists timeframe   text;
+alter table public.trades add column if not exists evidence    text[];
+alter table public.trades add column if not exists emotion     text;
+alter table public.trades add column if not exists entry_time  time;
+alter table public.trades add column if not exists exit_time   time;
+alter table public.trades add column if not exists exit_type   text;
+alter table public.trades add column if not exists risk_amount numeric(16,4);
 
 -- 2) 조회 성능용 인덱스 (날짜 내림차순 조회가 기본)
 create index if not exists trades_user_date_idx
