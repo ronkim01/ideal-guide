@@ -702,3 +702,51 @@ button:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
 @media print, (forced-colors: active) {
   .tabs, .entry, .foot, .row-acts { display: none; }
 }
+
+/* ── 단타 기능 (2026.12) ───────────────────── */
+.plan-legend em { font-style: normal; font-weight: 500; color: var(--muted); margin-left: 4px; }
+.scalp .field { margin-bottom: 9px; }
+.ev-score { margin-top: 6px; font-size: 0.76rem; color: var(--ink-2); }
+.ev-score b { font-weight: 700; margin-right: 4px; color: var(--ink); }
+.ev-score.is-good b { color: var(--good); }
+.ev-score.is-thin b { color: var(--profit); }
+.plan-memo.is-warn { color: var(--profit); font-weight: 600; }
+
+.row-ev {
+  font-size: 0.66rem; font-weight: 700; border-radius: 5px; padding: 0 5px;
+  white-space: nowrap; border: 1px solid var(--border); color: var(--ink-2);
+}
+.row-ev.is-good { color: var(--good); border-color: var(--good); }
+.row-ev.is-thin { color: var(--profit); border-color: var(--profit); }
+.row-meta { margin-top: 3px; font-size: 0.72rem; color: var(--muted); }
+
+/* 손실 한도 카드 */
+.gate { border-left: 4px solid var(--good); }
+.gate.is-warn { border-left-color: #e0a100; }
+.gate.is-stop { border-left-color: var(--profit); background: rgba(227, 73, 72, 0.06); }
+.gate-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.gate-pill {
+  font-size: 0.78rem; font-weight: 800; padding: 3px 10px; border-radius: 999px;
+  background: var(--good); color: #fff; white-space: nowrap;
+}
+.gate.is-warn .gate-pill { background: #e0a100; }
+.gate.is-stop .gate-pill { background: var(--profit); }
+.gate-reason { margin: 0; font-size: 0.84rem; font-weight: 600; flex: 1 1 220px; }
+.gate-rows { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+.gate-row { display: grid; grid-template-columns: 84px 1fr auto; align-items: center; gap: 8px; font-size: 0.78rem; }
+.gate-key { color: var(--ink-2); font-weight: 600; }
+.gate-track { height: 8px; border-radius: 99px; background: var(--grid); overflow: hidden; }
+.gate-fill { height: 100%; background: var(--profit); border-radius: 99px; }
+.gate-num { font-variant-numeric: tabular-nums; color: var(--ink-2); white-space: nowrap; }
+.gate-wide { grid-column: 2 / -1; }
+.gate-na { grid-column: 2 / -1; color: var(--muted); }
+.gate-set {
+  margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--border);
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-size: 0.76rem; color: var(--ink-2);
+}
+.gate-set input {
+  width: 56px; margin: 0 3px; padding: 3px 6px; border-radius: 6px;
+  border: 1px solid var(--border); background: var(--field); color: var(--ink); font: inherit;
+}
+.gate-hint { color: var(--muted); }
+.section-head .tile-sub { margin: 4px 0 0; }
